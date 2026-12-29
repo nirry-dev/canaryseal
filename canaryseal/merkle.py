@@ -26,6 +26,7 @@ import hmac
 import json
 import os
 import pathlib
+import stat
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 __all__ = [
@@ -146,6 +147,21 @@ def _coerce_record(raw: Union[ChainRecord, Dict[str, Any]]) -> ChainRecord:
     )
 
 
+def _is_symlink_or_junction(path: Union[pathlib.Path, str]) -> bool:
+    """Detect POSIX/Windows symlinks and Windows NTFS junctions."""
+    if os.path.islink(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and (file_attrs & reparse_flag))
+
+
 def verify_chain(
     records: Iterable[Union[ChainRecord, Dict[str, Any]]],
     *,
@@ -171,7 +187,8 @@ def verify_chain(
             return ChainVerification(
                 False, count, head, r.seq, "broken link (prev does not match the previous seal)"
             )
-        if seal_record(r.seq, r.ts, r.prev, r.entry, key=key) != r.seal:
+        expected_seal = seal_record(r.seq, r.ts, r.prev, r.entry, key=key)
+        if not hmac.compare_digest(expected_seal.encode("utf-8"), r.seal.encode("utf-8")):
             return ChainVerification(
                 False, count, head, r.seq, "tampered (seal does not match the record's contents)"
             )
@@ -252,6 +269,8 @@ def compute_directory_merkle(
     Rejects symlinks so holdout contents are strictly self-contained.
     """
     root = pathlib.Path(holdout_dir)
+    if _is_symlink_or_junction(root):
+        raise ValueError(f"holdout directory must not be a symlink or junction: '{root}'")
     if not root.is_dir():
         raise FileNotFoundError(f"holdout directory does not exist: '{root}'")
 
@@ -261,12 +280,12 @@ def compute_directory_merkle(
         dirs[:] = sorted(d for d in dirs if d not in ignore_set)
         for dname in dirs:
             dpath = pathlib.Path(cur_root) / dname
-            if os.path.islink(dpath):
+            if _is_symlink_or_junction(dpath):
                 raise ValueError(f"symlinks are forbidden in holdout directory: '{dpath.relative_to(root).as_posix()}'")
         for fname in sorted(files):
             fpath = pathlib.Path(cur_root) / fname
             rel = fpath.relative_to(root).as_posix()
-            if os.path.islink(fpath):
+            if _is_symlink_or_junction(fpath):
                 raise ValueError(f"symlinks are forbidden in holdout directory: '{rel}'")
             entries.append((rel, fpath))
 
@@ -297,9 +316,13 @@ def seal_holdout(
     """
     root_hex, file_count, total_bytes = compute_directory_merkle(holdout_dir, ignore_dirs=ignore_dirs)
     ts = created_utc if created_utc is not None else _utc_now_iso()
+    if not isinstance(ts, str) or not ts.strip():
+        raise ValueError("created_utc must be a non-empty string")
 
     prior_chain: Sequence[Dict[str, Any]] = ()
     if previous_manifest is not None:
+        if not isinstance(previous_manifest, dict):
+            raise ValueError("previous_manifest must be a JSON object")
         raw_prior = previous_manifest.get("seal_chain")
         if not isinstance(raw_prior, list):
             raise ValueError("previous_manifest 'seal_chain' must be a list")
@@ -342,8 +365,17 @@ def verify_manifest_chain(
         if req not in manifest:
             errors.append(f"missing_field: '{req}'")
 
-    if manifest.get("schema_version") != SCHEMA_VERSION:
+    if type(manifest.get("schema_version")) is not int or manifest.get("schema_version") != SCHEMA_VERSION:
         errors.append(f"unsupported_schema_version: {manifest.get('schema_version')}")
+
+    for count_field in ("file_count", "total_bytes"):
+        val = manifest.get(count_field)
+        if type(val) is not int or val < 0:
+            errors.append(f"invalid_{count_field}: must be a non-negative integer")
+
+    created_val = manifest.get("created_utc")
+    if not isinstance(created_val, str) or not created_val.strip():
+        errors.append("invalid_created_utc: must be a non-empty string")
 
     raw_chain = manifest.get("seal_chain")
     if not isinstance(raw_chain, list) or len(raw_chain) == 0:

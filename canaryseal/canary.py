@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, Union
 import uuid
 
@@ -110,11 +111,36 @@ def format_stamp_comment(canary: str, suffix: str) -> str:
     return f"# canary: {canary}"
 
 
+def _is_symlink_or_junction(path: Union[pathlib.Path, str]) -> bool:
+    """Detect POSIX/Windows symlinks and Windows NTFS junctions."""
+    if os.path.islink(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and (file_attrs & reparse_flag))
+
+
+def _split_jsonl_lines(text: str) -> List[str]:
+    """Split JSONL text strictly on CRLF/LF (never Unicode U+2028/U+2029)."""
+    if not text:
+        return []
+    parts = re.split(r"\r\n|\n", text)
+    if text.endswith(("\r\n", "\n")):
+        parts.pop()
+    return parts
+
+
 def stamp_jsonl_text(text: str, canary: str, *, field: str = "_canary") -> Tuple[str, bool]:
     """Idempotently attach ``canary`` to every JSON object line in JSONL text."""
     if not is_valid_canary(canary):
         raise ValueError(f"invalid canary string: '{canary}'")
-    lines = text.splitlines(keepends=False)
+    lines = _split_jsonl_lines(text)
     out_lines: List[str] = []
     changed = False
     for raw in lines:
@@ -134,7 +160,7 @@ def stamp_jsonl_text(text: str, canary: str, *, field: str = "_canary") -> Tuple
         changed = True
     if not changed:
         return text, False
-    trailing = "\n" if text.endswith("\n") or out_lines else ""
+    trailing = "\n" if text.endswith(("\r\n", "\n")) or out_lines else ""
     return "\n".join(out_lines) + trailing, True
 
 
@@ -185,12 +211,16 @@ def stamp_text(text: str, canary: str, *, suffix: str = ".txt", json_field: str 
 def stamp_file(path: pathlib.Path, canary: str) -> bool:
     """Idempotently stamp ``canary`` into a UTF-8 file. Returns True if modified."""
     target = pathlib.Path(path)
+    if _is_symlink_or_junction(target):
+        raise ValueError(f"refusing to stamp symlink or junction: '{target}'")
     if not target.is_file():
         raise FileNotFoundError(f"file does not exist: '{target}'")
-    original = target.read_text(encoding="utf-8")
+    with target.open("r", encoding="utf-8", newline="") as fh:
+        original = fh.read()
     updated, changed = stamp_text(original, canary, suffix=target.suffix)
     if changed:
-        target.write_text(updated, encoding="utf-8")
+        with target.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(updated)
     return changed
 
 
@@ -203,6 +233,8 @@ def stamp_directory(
 ) -> Dict[str, Any]:
     """Idempotently stamp ``canary`` across matching text files in ``root``."""
     root = pathlib.Path(root)
+    if _is_symlink_or_junction(root):
+        raise ValueError(f"refusing to stamp symlink or junction directory: '{root}'")
     if not root.is_dir():
         raise FileNotFoundError(f"directory does not exist: '{root}'")
     if not is_valid_canary(canary):
@@ -219,10 +251,13 @@ def stamp_directory(
     skipped: List[str] = []
 
     for cur_root, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in ignore_set)
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in ignore_set and not _is_symlink_or_junction(pathlib.Path(cur_root) / d)
+        )
         for fname in sorted(files):
             fpath = pathlib.Path(cur_root) / fname
-            if os.path.islink(fpath):
+            if _is_symlink_or_junction(fpath):
                 continue
             rel = fpath.relative_to(root).as_posix()
             if fpath.suffix.lower() not in allowed:
@@ -377,6 +412,8 @@ def scan_path(
 ) -> Dict[str, Any]:
     """Scan a file or directory tree for leaked benchmark canaries."""
     path = pathlib.Path(target)
+    if _is_symlink_or_junction(path):
+        raise ValueError(f"refusing to scan symlink or junction: '{path}'")
     if not path.exists():
         raise FileNotFoundError(f"scan target does not exist: '{path}'")
 
@@ -415,10 +452,13 @@ def scan_path(
     else:
         ignore_set = set(ignore_dirs)
         for cur_root, dirs, files in os.walk(path, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d not in ignore_set)
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in ignore_set and not _is_symlink_or_junction(pathlib.Path(cur_root) / d)
+            )
             for fname in sorted(files):
                 fpath = pathlib.Path(cur_root) / fname
-                if os.path.islink(fpath):
+                if _is_symlink_or_junction(fpath):
                     continue
                 rel = fpath.relative_to(path).as_posix()
                 _scan_one(fpath, rel)

@@ -89,6 +89,8 @@ def paired_bootstrap_gap(
         raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    if not math.isfinite(float(min_effect)):
+        raise ValueError(f"min_effect must be finite, got {min_effect!r}")
 
     n = len(pub)
     diffs = [a - b for a, b in zip(pub, priv)]
@@ -157,6 +159,8 @@ def unpaired_bootstrap_gap(
         raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    if not math.isfinite(float(min_effect)):
+        raise ValueError(f"min_effect must be finite, got {min_effect!r}")
 
     n_pub = len(pub)
     n_priv = len(priv)
