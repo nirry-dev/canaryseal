@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "canaryseal"
-version = "0.1.0"
+version = "0.1.1"
 description = "Benchmark contamination canary stamper, Merkle holdout anchor, and min-k% memorization-gap tester. Pure standard library."
 readme = "README.md"
 requires-python = ">=3.9"

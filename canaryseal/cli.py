@@ -8,6 +8,7 @@ import pathlib
 import sys
 from typing import Optional, Sequence
 
+from . import __version__
 from .canary import generate_canary, scan_path, stamp_directory, stamp_file
 from .memorization import check_memorization_gap, load_logprob_items
 from .merkle import seal_holdout, verify_holdout_seal, verify_manifest_chain
@@ -22,6 +23,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="canaryseal",
         description="Benchmark contamination canary stamper, Merkle holdout anchor, and min-k% memorization-gap tester.",
     )
+    parser.add_argument("--version", action="version", version=f"canaryseal {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_stamp = sub.add_parser("stamp", help="Idempotently stamp a deterministic canary into a file or directory.")
@@ -132,7 +134,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _emit(res)
             return 0 if res["ok"] else 1
 
-    except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
         _emit({"ok": False, "error": str(exc)})
         return 2
 
